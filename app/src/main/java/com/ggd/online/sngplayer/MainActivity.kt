@@ -1,6 +1,7 @@
 package com.ggd.online.sngplayer
 
 import android.app.Activity
+import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -11,21 +12,17 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import java.io.FileOutputStream
 
 class MainActivity : Activity() {
     private var player: MediaPlayer? = null
-    private var currentFile: File? = null
     private lateinit var status: TextView
     private lateinit var playButton: Button
 
-    private val openFile = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) loadSng(uri)
+    companion object {
+        private const val REQUEST_OPEN_SNG = 701
+        private val SIGNATURE = "SNG777GD".toByteArray(Charsets.US_ASCII)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,7 +56,11 @@ class MainActivity : Activity() {
         }
 
         val openButton = makeButton("ОТКРЫТЬ .SNG") {
-            openFile.launch(arrayOf("*/*"))
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            startActivityForResult(intent, REQUEST_OPEN_SNG)
         }
         playButton = makeButton("ВОСПРОИЗВЕСТИ") {
             togglePlayback()
@@ -76,9 +77,7 @@ class MainActivity : Activity() {
     private fun buttonParams() = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply {
-        topMargin = 12
-    }
+    ).apply { topMargin = 12 }
 
     private fun makeButton(label: String, action: () -> Unit): Button {
         return Button(this).apply {
@@ -89,13 +88,20 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Use the system document picker result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_OPEN_SNG && resultCode == RESULT_OK) {
+            data?.data?.let { loadSng(it) }
+        }
+    }
+
     private fun loadSng(uri: Uri) {
         try {
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 ?: throw IllegalArgumentException("Не удалось прочитать файл")
 
-            val signature = "SNG777GD".toByteArray(Charsets.US_ASCII)
-            if (bytes.size < 13 || !bytes.copyOfRange(0, 8).contentEquals(signature)) {
+            if (bytes.size < 13 || !bytes.copyOfRange(0, 8).contentEquals(SIGNATURE)) {
                 throw IllegalArgumentException("Это не поддерживаемый SNG-файл")
             }
 
@@ -130,7 +136,6 @@ class MainActivity : Activity() {
                 }
                 prepareAsync()
             }
-            currentFile = output
             status.text = "Файл прочитан • версия SNG $version\nПодготавливаю аудио…"
             playButton.isEnabled = false
         } catch (e: Exception) {
