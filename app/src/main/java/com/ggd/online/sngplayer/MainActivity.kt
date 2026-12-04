@@ -58,7 +58,13 @@ class MainActivity : Activity() {
         val openButton = makeButton("ОТКРЫТЬ .SNG") {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
+                // .sng is a custom extension, so some Android file providers
+                // classify it as application/octet-stream or do not know its MIME type.
                 type = "*/*"
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf("*/*", "application/octet-stream", "audio/*")
+                )
             }
             startActivityForResult(intent, REQUEST_OPEN_SNG)
         }
