@@ -6,6 +6,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.graphics.Color
+import android.provider.DocumentsContract
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
@@ -19,9 +20,11 @@ class MainActivity : Activity() {
     private var player: MediaPlayer? = null
     private lateinit var status: TextView
     private lateinit var playButton: Button
+    private lateinit var tracksContainer: LinearLayout
 
     companion object {
         private const val REQUEST_OPEN_SNG = 701
+        private const val REQUEST_OPEN_FOLDER = 702
         private val SIGNATURE = "SNG777GD".toByteArray(Charsets.US_ASCII)
     }
 
@@ -48,18 +51,16 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         status = TextView(this).apply {
-            text = "Открой файл .sng, чтобы начать"
+            text = "Открой файл .sng или выбери папку с файлами"
             textSize = 16f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 40, 0, 30)
+            setPadding(0, 32, 0, 24)
         }
 
         val openButton = makeButton("ОТКРЫТЬ .SNG") {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                // .sng is a custom extension, so some Android file providers
-                // classify it as application/octet-stream or do not know its MIME type.
                 type = "*/*"
                 putExtra(
                     Intent.EXTRA_MIME_TYPES,
@@ -68,22 +69,35 @@ class MainActivity : Activity() {
             }
             startActivityForResult(intent, REQUEST_OPEN_SNG)
         }
+
+        val folderButton = makeButton("ВЫБРАТЬ ПАПКУ С .SNG") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            startActivityForResult(intent, REQUEST_OPEN_FOLDER)
+        }
+
         playButton = makeButton("ВОСПРОИЗВЕСТИ") {
             togglePlayback()
         }.apply { isEnabled = false }
+
+        tracksContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 12, 0, 0)
+        }
 
         root.addView(title)
         root.addView(author)
         root.addView(status)
         root.addView(openButton, buttonParams())
+        root.addView(folderButton, buttonParams())
         root.addView(playButton, buttonParams())
+        root.addView(tracksContainer, buttonParams())
         setContentView(root)
     }
 
     private fun buttonParams() = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply { topMargin = 12 }
+    ).apply { topMargin = 10 }
 
     private fun makeButton(label: String, action: () -> Unit): Button {
         return Button(this).apply {
@@ -97,8 +111,73 @@ class MainActivity : Activity() {
     @Deprecated("Use the system document picker result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_OPEN_SNG && resultCode == RESULT_OK) {
-            data?.data?.let { loadSng(it) }
+        if (resultCode != RESULT_OK || data == null) return
+
+        when (requestCode) {
+            REQUEST_OPEN_SNG -> data.data?.let { loadSng(it) }
+            REQUEST_OPEN_FOLDER -> data.data?.let { folderUri ->
+                try {
+                    val flags = data.flags and
+                        (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    if (flags != 0) {
+                        contentResolver.takePersistableUriPermission(folderUri, flags)
+                    }
+                    val files = findSngFiles(folderUri)
+                    tracksContainer.removeAllViews()
+                    if (files.isEmpty()) {
+                        status.text = "В этой папке .sng файлы не найдены"
+                    } else {
+                        status.text = "Найдено файлов: ${files.size}. Выбери трек:"
+                        files.forEach { (name, uri) ->
+                            tracksContainer.addView(makeButton(name) { loadSng(uri) }, buttonParams())
+                        }
+                    }
+                } catch (e: Exception) {
+                    status.text = e.message ?: "Не удалось прочитать папку"
+                    Toast.makeText(this, status.text, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun findSngFiles(treeUri: Uri): List<Pair<String, Uri>> {
+        val found = mutableListOf<Pair<String, Uri>>()
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        scanDirectory(treeUri, rootId, found)
+        return found
+    }
+
+    private fun scanDirectory(
+        treeUri: Uri,
+        parentDocumentId: String,
+        found: MutableList<Pair<String, Uri>>
+    ) {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri,
+            parentDocumentId
+        )
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+
+        contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+
+            while (cursor.moveToNext()) {
+                val documentId = cursor.getString(idColumn)
+                val name = cursor.getString(nameColumn) ?: ""
+                val mime = cursor.getString(mimeColumn)
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    scanDirectory(treeUri, documentId, found)
+                } else if (name.endsWith(".sng", ignoreCase = true)) {
+                    val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+                    found.add(name to fileUri)
+                }
+            }
         }
     }
 
